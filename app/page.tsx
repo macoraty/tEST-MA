@@ -85,7 +85,8 @@ export default function Home() {
   // Modals state: Requisitions (Solicitação de Insumos)
   const [isRequisitionModalOpen, setIsRequisitionModalOpen] = useState(false);
   const [editingRequisition, setEditingRequisition] = useState<SupplyRequisition | null>(null);
-  const [selectedBOMForRequisition, setSelectedBOMForRequisition] = useState<string | null>(null);
+  const [selectedBOMIdsForRequisition, setSelectedBOMIdsForRequisition] = useState<string[]>([]);
+  const [mergeBOMDuplicatesForRequisition, setMergeBOMDuplicatesForRequisition] = useState(true);
   const [isRequisitionPreviewOpen, setIsRequisitionPreviewOpen] = useState(false);
   const [previewingRequisition, setPreviewingRequisition] = useState<SupplyRequisition | null>(null);
   const [requisitionsSubTab, setRequisitionsSubTab] = useState<'active' | 'completed' | 'import-bom'>('active');
@@ -178,14 +179,24 @@ export default function Home() {
   };
 
   // Handlers for Requisitions (Solicitação de Insumos)
-  const handleOpenNewRequisitionModal = (preselectedListId?: string) => {
+  const handleOpenNewRequisitionModal = (
+    preselectedListIds?: string | string[],
+    mergeDuplicates = true
+  ) => {
     setEditingRequisition(null);
-    setSelectedBOMForRequisition(preselectedListId || null);
+    if (Array.isArray(preselectedListIds)) {
+      setSelectedBOMIdsForRequisition(preselectedListIds.filter(Boolean));
+    } else if (typeof preselectedListIds === 'string' && preselectedListIds.trim()) {
+      setSelectedBOMIdsForRequisition([preselectedListIds]);
+    } else {
+      setSelectedBOMIdsForRequisition([]);
+    }
+    setMergeBOMDuplicatesForRequisition(mergeDuplicates);
     setIsRequisitionModalOpen(true);
   };
 
   const handleEditRequisition = (req: SupplyRequisition) => {
-    setSelectedBOMForRequisition(null);
+    setSelectedBOMIdsForRequisition([]);
     setEditingRequisition(req);
     setIsRequisitionModalOpen(true);
   };
@@ -194,6 +205,7 @@ export default function Home() {
     saveRequisition(req);
     setIsRequisitionModalOpen(false);
     setEditingRequisition(null);
+    setSelectedBOMIdsForRequisition([]);
     showToast(`Solicitação ${req.protocol} salva com sucesso!`);
   };
 
@@ -311,7 +323,7 @@ export default function Home() {
             }
           }}
           onOpenNewListModal={handleOpenNewListModal}
-          onOpenNewRequisitionModal={handleOpenNewRequisitionModal}
+          onOpenNewRequisitionModal={() => handleOpenNewRequisitionModal()}
           onOpenNewPartnerModal={() => {
             setActiveListId(null);
             setActiveTab('partners');
@@ -375,6 +387,9 @@ export default function Home() {
               onOpenWhatsApp={handleOpenWhatsApp}
               onGenerateRequisition={(list) => {
                 handleOpenNewRequisitionModal(list.id);
+              }}
+              onGenerateRequisitionFromLists={(listIds, mergeDuplicates) => {
+                handleOpenNewRequisitionModal(listIds, mergeDuplicates);
               }}
             />
           ) : activeTab === 'requisitions' ? (
@@ -558,11 +573,12 @@ export default function Home() {
           onClose={() => {
             setIsRequisitionModalOpen(false);
             setEditingRequisition(null);
-            setSelectedBOMForRequisition(null);
+            setSelectedBOMIdsForRequisition([]);
           }}
           onSave={handleSaveRequisition}
           initialRequisition={editingRequisition}
-          initialSelectedListId={selectedBOMForRequisition}
+          initialSelectedListIds={selectedBOMIdsForRequisition}
+          initialMergeDuplicates={mergeBOMDuplicatesForRequisition}
           lists={lists}
           catalog={catalog}
           settings={settings}

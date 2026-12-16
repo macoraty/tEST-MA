@@ -39,6 +39,8 @@ interface RequisitionModalProps {
   onSave: (requisition: SupplyRequisition) => void;
   initialRequisition?: SupplyRequisition | null;
   initialSelectedListId?: string | null;
+  initialSelectedListIds?: string[];
+  initialMergeDuplicates?: boolean;
   lists: MaterialList[];
   catalog: CatalogItem[];
   settings: AppSettings;
@@ -89,12 +91,111 @@ function convertBOMItemToRequisitionItem(
   };
 }
 
+function getRequisitionItemMergeKey(item: RequisitionItem): string {
+  const unit = (item.unit || '').trim().toLowerCase();
+  if (item.catalogItemId && item.catalogItemId.trim()) {
+    return `cat::${item.catalogItemId.trim().toLowerCase()}::${unit}`;
+  }
+  const code = (item.code || '').trim().toLowerCase();
+  const desc = (item.description || '').trim().toLowerCase();
+  return `txt::${code}::${desc}::${unit}`;
+}
+
+function combineUniqueLabels(existing?: string, incoming?: string, separator = ' / '): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const addText = (txt?: string) => {
+    if (!txt) return;
+    txt
+      .split(/\s*[/|]\s*|\s*,\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((p) => {
+        const key = p.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          parts.push(p);
+        }
+      });
+  };
+  addText(existing);
+  addText(incoming);
+  return parts.join(separator);
+}
+
+function mergeRequisitionItems(
+  existingItems: RequisitionItem[],
+  incomingItems: RequisitionItem[],
+  mergeDuplicates: boolean
+): { items: RequisitionItem[]; mergedCount: number } {
+  if (!mergeDuplicates) {
+    return {
+      items: [...existingItems, ...incomingItems],
+      mergedCount: 0,
+    };
+  }
+
+  const result: RequisitionItem[] = existingItems.map((it) => ({ ...it }));
+  const keyToIndex = new Map<string, number>();
+
+  result.forEach((it, idx) => {
+    keyToIndex.set(getRequisitionItemMergeKey(it), idx);
+  });
+
+  let mergedCount = 0;
+
+  incomingItems.forEach((incoming) => {
+    const key = getRequisitionItemMergeKey(incoming);
+    const existingIdx = keyToIndex.get(key);
+    if (existingIdx !== undefined) {
+      const current = result[existingIdx];
+      const nextQty = Number(((Number(current.quantity) || 0) + (Number(incoming.quantity) || 0)).toFixed(4));
+      const nextCost =
+        (Number(current.estimatedCost) || 0) > 0
+          ? Number(current.estimatedCost)
+          : Number(incoming.estimatedCost) || 0;
+      const combinedMachine = combineUniqueLabels(
+        current.destinationMachine,
+        incoming.destinationMachine,
+        ' / '
+      );
+      const combinedNotes = combineUniqueLabels(current.notes, incoming.notes, ' | ');
+
+      result[existingIdx] = {
+        ...current,
+        quantity: nextQty,
+        estimatedCost: nextCost,
+        totalEstimatedCost: nextQty * nextCost,
+        destinationMachine: combinedMachine,
+        notes: combinedNotes,
+      };
+      mergedCount += 1;
+    } else {
+      keyToIndex.set(key, result.length);
+      result.push({ ...incoming });
+    }
+  });
+
+  return { items: result, mergedCount };
+}
+
+function buildCombinedTitle(selectedLists: MaterialList[]): string {
+  if (selectedLists.length === 0) return '';
+  if (selectedLists.length === 1) return `Solicitação - ${selectedLists[0].name}`;
+  if (selectedLists.length === 2) {
+    return `Solicitação Conjunta - ${selectedLists[0].name} + ${selectedLists[1].name}`;
+  }
+  return `Solicitação Conjunta (${selectedLists.length} listas) - ${selectedLists[0].name} + ${selectedLists[1].name} (+${selectedLists.length - 2})`;
+}
+
 export const RequisitionModal: React.FC<RequisitionModalProps> = ({
   isOpen,
   onClose,
   onSave,
   initialRequisition,
   initialSelectedListId,
+  initialSelectedListIds,
+  initialMergeDuplicates = true,
   lists,
   catalog,
   settings,
@@ -102,10 +203,17 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
+  const normalizedListIds =
+    initialSelectedListIds && initialSelectedListIds.length > 0
+      ? initialSelectedListIds
+      : initialSelectedListId
+      ? [initialSelectedListId]
+      : [];
+
   const modalKey = initialRequisition
     ? initialRequisition.id
-    : initialSelectedListId
-    ? `bom-${initialSelectedListId}`
+    : normalizedListIds.length > 0
+    ? `bom-${normalizedListIds.join('_')}-${initialMergeDuplicates ? 'merge' : 'keep'}`
     : 'new-requisition';
 
   return (
@@ -114,7 +222,8 @@ export const RequisitionModal: React.FC<RequisitionModalProps> = ({
       onClose={onClose}
       onSave={onSave}
       initialRequisition={initialRequisition}
-      initialSelectedListId={initialSelectedListId}
+      initialSelectedListIds={normalizedListIds}
+      initialMergeDuplicates={initialMergeDuplicates}
       lists={lists}
       catalog={catalog}
       settings={settings}
@@ -127,7 +236,8 @@ interface RequisitionModalContentProps {
   onClose: () => void;
   onSave: (requisition: SupplyRequisition) => void;
   initialRequisition?: SupplyRequisition | null;
-  initialSelectedListId?: string | null;
+  initialSelectedListIds: string[];
+  initialMergeDuplicates: boolean;
   lists: MaterialList[];
   catalog: CatalogItem[];
   settings: AppSettings;
@@ -138,7 +248,8 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
   onClose,
   onSave,
   initialRequisition,
-  initialSelectedListId,
+  initialSelectedListIds,
+  initialMergeDuplicates,
   lists,
   catalog,
   settings,
@@ -146,11 +257,16 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
 }) => {
   const isEditing = Boolean(initialRequisition);
 
-  // If a list was preselected on open
-  const preselectedList = useMemo(() => {
-    if (!initialSelectedListId || initialRequisition) return null;
-    return lists.find((l) => l.id === initialSelectedListId) || null;
-  }, [initialSelectedListId, initialRequisition, lists]);
+  // If one or more lists were preselected on open
+  const preselectedLists = useMemo(() => {
+    if (!initialSelectedListIds.length || initialRequisition) return [];
+    const byId = new Map(lists.map((l) => [l.id, l]));
+    return initialSelectedListIds
+      .map((id) => byId.get(id))
+      .filter((l): l is MaterialList => Boolean(l));
+  }, [initialSelectedListIds, initialRequisition, lists]);
+
+  const preselectedList = preselectedLists.length === 1 ? preselectedLists[0] : null;
 
   // Initial values computed once
   const defaultYear = new Date().getFullYear();
@@ -161,26 +277,59 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
     return d.toISOString().slice(0, 10);
   };
 
-  const initialItems = useMemo(() => {
+  const initialMergeResult = useMemo(() => {
     if (initialRequisition?.items) {
-      return [...initialRequisition.items];
+      return { items: [...initialRequisition.items], mergedCount: 0 };
     }
-    if (preselectedList && preselectedList.items.length > 0) {
-      return preselectedList.items.map((it) =>
-        convertBOMItemToRequisitionItem(it, preselectedList.machine)
+    if (preselectedLists.length > 0) {
+      const converted = preselectedLists.flatMap((list) =>
+        (list.items || []).map((it) => convertBOMItemToRequisitionItem(it, list.machine))
       );
+      return mergeRequisitionItems([], converted, initialMergeDuplicates);
     }
-    return [];
-  }, [initialRequisition, preselectedList]);
+    return { items: [] as RequisitionItem[], mergedCount: 0 };
+  }, [initialRequisition, preselectedLists, initialMergeDuplicates]);
+
+  const initialCombinedMachines = useMemo(() => {
+    if (preselectedLists.length === 0) return '';
+    return Array.from(
+      new Set(preselectedLists.map((l) => (l.machine || '').trim()).filter(Boolean))
+    ).join(' / ');
+  }, [preselectedLists]);
+
+  const initialCombinedResponsible = useMemo(() => {
+    const found = preselectedLists.find((l) => (l.responsible || '').trim());
+    return found?.responsible || settings.defaultResponsible || '';
+  }, [preselectedLists, settings.defaultResponsible]);
+
+  const initialCombinedJustification = useMemo(() => {
+    if (preselectedLists.length === 0) return '';
+    if (preselectedLists.length === 1) {
+      return `Solicitação gerada com base na Lista de Materiais "${preselectedLists[0].name}"`;
+    }
+    const listNames = preselectedLists.map((l) => `"${l.name}"`).join(' + ');
+    return `Solicitação conjunta gerada pela união de ${preselectedLists.length} listas de materiais: ${listNames}.`;
+  }, [preselectedLists]);
+
+  const initialCombinedNotes = useMemo(() => {
+    if (preselectedLists.length === 0) return '';
+    if (preselectedLists.length === 1) {
+      return preselectedLists[0].notes ? `Obs da lista: ${preselectedLists[0].notes}` : '';
+    }
+    const notesParts = preselectedLists
+      .filter((l) => (l.notes || '').trim())
+      .map((l) => `[${l.name}]: ${(l.notes || '').trim()}`);
+    return notesParts.length > 0 ? `Obs das listas: ${notesParts.join(' | ')}` : '';
+  }, [preselectedLists]);
 
   const [protocol, setProtocol] = useState(
     initialRequisition?.protocol || `REQ-${defaultYear}-${defaultSeq}`
   );
   const [title, setTitle] = useState(
-    initialRequisition?.title || (preselectedList ? `Solicitação - ${preselectedList.name}` : '')
+    initialRequisition?.title || buildCombinedTitle(preselectedLists)
   );
   const [requesterName, setRequesterName] = useState(
-    initialRequisition?.requesterName || preselectedList?.responsible || settings.defaultResponsible || ''
+    initialRequisition?.requesterName || initialCombinedResponsible
   );
 
   const isPresetSector =
@@ -193,7 +342,7 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
     initialRequisition && !isPresetSector ? initialRequisition.sector : ''
   );
   const [destinationMachine, setDestinationMachine] = useState(
-    initialRequisition?.destinationMachine || preselectedList?.machine || ''
+    initialRequisition?.destinationMachine || initialCombinedMachines
   );
   const [priority, setPriority] = useState<RequisitionPriority>(
     initialRequisition?.priority || 'Normal'
@@ -208,13 +357,15 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
     initialRequisition?.neededByDate || defaultNeededDate()
   );
   const [justification, setJustification] = useState(
-    initialRequisition?.justification ||
-      (preselectedList ? `Solicitação gerada com base na Lista de Materiais "${preselectedList.name}"` : '')
+    initialRequisition?.justification || initialCombinedJustification
   );
   const [notes, setNotes] = useState(
-    initialRequisition?.notes || (preselectedList?.notes ? `Obs da lista: ${preselectedList.notes}` : '')
+    initialRequisition?.notes || initialCombinedNotes
   );
-  const [items, setItems] = useState<RequisitionItem[]>(initialItems);
+  const [items, setItems] = useState<RequisitionItem[]>(initialMergeResult.items);
+  const [importedListNames, setImportedListNames] = useState<string[]>(
+    preselectedLists.map((l) => l.name)
+  );
 
   // Search in Catalog state
   const [itemSearch, setItemSearch] = useState('');
@@ -223,11 +374,12 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
 
   // List Selection (BOM Picker) state
   const [isListPickerExpanded, setIsListPickerExpanded] = useState<boolean>(
-    !initialRequisition && !preselectedList && lists.length > 0
+    !initialRequisition && preselectedLists.length === 0 && lists.length > 0
   );
   const [selectedBOMId, setSelectedBOMId] = useState<string>(preselectedList ? preselectedList.id : '');
   const [selectedBOMItemIds, setSelectedBOMItemIds] = useState<Record<string, boolean>>({});
   const [importMode, setImportMode] = useState<'replace' | 'append'>('append');
+  const [mergeDuplicatesOnImport, setMergeDuplicatesOnImport] = useState<boolean>(initialMergeDuplicates);
   const [updateHeaderWithBOM, setUpdateHeaderWithBOM] = useState<boolean>(true);
   const [importNotification, setImportNotification] = useState<string | null>(null);
 
@@ -318,34 +470,63 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
       convertBOMItemToRequisitionItem(it, activeChosenBOM.machine)
     );
 
-    if (importMode === 'replace' || items.length === 0) {
-      setItems(convertedItems);
+    const isAppending = importMode === 'append' && items.length > 0;
+    let mergedDuplicatesCount = 0;
+
+    if (!isAppending) {
+      const mergedSingle = mergeRequisitionItems([], convertedItems, mergeDuplicatesOnImport);
+      setItems(mergedSingle.items);
+      mergedDuplicatesCount = mergedSingle.mergedCount;
+      setImportedListNames([activeChosenBOM.name]);
     } else {
-      setItems((prev) => [...prev, ...convertedItems]);
+      const merged = mergeRequisitionItems(items, convertedItems, mergeDuplicatesOnImport);
+      setItems(merged.items);
+      mergedDuplicatesCount = merged.mergedCount;
+      setImportedListNames((prev) =>
+        prev.includes(activeChosenBOM.name) ? prev : [...prev, activeChosenBOM.name]
+      );
     }
 
     // Auto update headers if requested
     if (updateHeaderWithBOM) {
-      if (!title.trim() || title === 'Solicitação de Insumos') {
+      if (!isAppending || !title.trim() || title === 'Solicitação de Insumos') {
         setTitle(`Solicitação - ${activeChosenBOM.name}`);
+      } else if (!title.includes(activeChosenBOM.name)) {
+        const cleanedBase = title.replace(/^Solicitação(\s+Conjunta)?\s*-\s*/i, '');
+        setTitle(`Solicitação Conjunta - ${cleanedBase} + ${activeChosenBOM.name}`);
       }
-      if (!destinationMachine.trim() && activeChosenBOM.machine) {
-        setDestinationMachine(activeChosenBOM.machine);
+
+      if (activeChosenBOM.machine) {
+        if (!isAppending || !destinationMachine.trim()) {
+          setDestinationMachine(activeChosenBOM.machine);
+        } else {
+          setDestinationMachine(combineUniqueLabels(destinationMachine, activeChosenBOM.machine, ' / '));
+        }
       }
+
       if (!requesterName.trim() && activeChosenBOM.responsible) {
         setRequesterName(activeChosenBOM.responsible);
       }
-      if (!justification.trim()) {
+
+      if (!isAppending || !justification.trim()) {
         setJustification(
           `Insumos requeridos com base na Lista de Materiais "${activeChosenBOM.name}" (Máquina: ${activeChosenBOM.machine || 'Geral'}).`
+        );
+      } else if (!justification.includes(activeChosenBOM.name)) {
+        setJustification(
+          `${justification.trim().replace(/\.$/, '')} + Lista "${activeChosenBOM.name}".`
         );
       }
     }
 
     setErrorMsg('');
     setImportNotification(
-      `✓ ${itemsToImport.length} insumos importados com sucesso da lista "${activeChosenBOM.name}"!`
+      mergedDuplicatesCount > 0
+        ? `✓ ${itemsToImport.length} insumos da lista "${activeChosenBOM.name}" adicionados (${mergedDuplicatesCount} item(ns) repetido(s) tiveram as quantidades somadas)!`
+        : `✓ ${itemsToImport.length} insumos importados com sucesso da lista "${activeChosenBOM.name}"!`
     );
+    setSelectedBOMId('');
+    setSelectedBOMItemIds({});
     setIsListPickerExpanded(false);
   };
 
@@ -503,24 +684,64 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
             </div>
           )}
 
+          {importedListNames.length >= 2 && (
+            <div className="flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-950/25 p-3.5 text-xs text-amber-200 animate-in fade-in duration-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-amber-300">
+                  <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    Solicitação Conjunta: {importedListNames.length} listas de materiais combinadas
+                  </span>
+                </div>
+                {initialMergeResult.mergedCount > 0 && (
+                  <span className="rounded-full border border-emerald-500/30 bg-emerald-950/60 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                    {initialMergeResult.mergedCount} item(ns) igual(is) somado(s)
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {importedListNames.map((listName, idx) => (
+                  <span
+                    key={`${listName}-${idx}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-zinc-900/80 px-2 py-0.5 text-[11px] font-medium text-zinc-200"
+                  >
+                    <Package className="h-3 w-3 text-amber-400" />
+                    {listName}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {importNotification && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3.5 text-sm text-emerald-300 animate-in fade-in duration-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3.5 text-sm text-emerald-300 animate-in fade-in duration-200">
               <div className="flex items-center gap-2">
                 <Check className="h-4 w-4 shrink-0 text-emerald-400 font-bold" />
                 <span>{importNotification}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setImportNotification(null)}
-                className="text-xs text-emerald-400 hover:text-emerald-200"
-              >
-                ✕
-              </button>
+              <div className="flex items-center gap-2">
+                {lists.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsListPickerExpanded(true)}
+                    className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-xs font-bold text-cyan-300 hover:bg-cyan-500/25 transition cursor-pointer"
+                  >
+                    + Juntar outra lista
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setImportNotification(null)}
+                  className="text-xs text-emerald-400 hover:text-emerald-200 px-1"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
           )}
 
           {/* ========================================================================= */}
-          {/* SPECIAL FEATURE: SELECIONAR LISTA DE MATERIAIS JÁ FEITA (BOM PICKER)     */}
+          {/* SPECIAL FEATURE: SELECIONAR / JUNTAR LISTAS DE MATERIAIS (BOM PICKER)    */}
           {/* ========================================================================= */}
           <div className="overflow-hidden rounded-2xl border border-cyan-500/40 bg-gradient-to-br from-cyan-950/30 via-zinc-900 to-zinc-900 shadow-md">
             <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -531,14 +752,14 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-bold text-zinc-100">
-                      Selecionar uma Lista de Materiais Feita (BOM)
+                      Selecionar ou Juntar Listas de Materiais Prontas (BOM)
                     </h3>
                     <span className="rounded-full border border-cyan-500/30 bg-cyan-500/20 px-2.5 py-0.5 text-[11px] font-bold text-cyan-300">
                       {lists.length} {lists.length === 1 ? 'lista cadastrada' : 'listas cadastradas'}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-400">
-                    Carregue rapidamente todos os insumos, máquina e especificações de uma lista já existente.
+                    Carregue uma lista pronta ou junte 2 ou mais listas na mesma solicitação somando automaticamente insumos repetidos.
                   </p>
                 </div>
               </div>
@@ -546,10 +767,16 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
               <button
                 type="button"
                 onClick={() => setIsListPickerExpanded(!isListPickerExpanded)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-2 text-xs font-bold text-cyan-300 transition-colors hover:bg-cyan-500/20"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-2 text-xs font-bold text-cyan-300 transition-colors hover:bg-cyan-500/20 cursor-pointer shrink-0"
               >
                 <FolderOpen className="h-4 w-4" />
-                <span>{isListPickerExpanded ? 'Fechar Seletor de Lista' : 'Abrir e Selecionar Lista'}</span>
+                <span>
+                  {isListPickerExpanded
+                    ? 'Fechar Seletor'
+                    : items.length > 0
+                    ? 'Juntar Outra Lista (BOM)'
+                    : 'Abrir e Selecionar Lista'}
+                </span>
                 {isListPickerExpanded ? (
                   <ChevronUp className="h-3.5 w-3.5 ml-0.5" />
                 ) : (
@@ -626,46 +853,62 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
                           </div>
                         </div>
 
-                        {/* Options: Auto fill headers and Mode */}
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-                          <label className="flex items-center gap-2 text-zinc-300 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={updateHeaderWithBOM}
-                              onChange={(e) => setUpdateHeaderWithBOM(e.target.checked)}
-                              className="h-4 w-4 rounded border-zinc-700 bg-zinc-800 text-cyan-500 focus:ring-cyan-500"
-                            />
-                            <span>
-                              Preencher automaticamente <strong>Título</strong>, <strong>Máquina</strong> e <strong>Justificativa</strong> com os dados da lista
-                            </span>
-                          </label>
+                        {/* Options: Auto fill headers, Mode & Duplicate Merge */}
+                        <div className="space-y-2.5 text-xs">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={updateHeaderWithBOM}
+                                onChange={(e) => setUpdateHeaderWithBOM(e.target.checked)}
+                                className="h-4 w-4 rounded border-zinc-700 bg-zinc-800 text-cyan-500 focus:ring-cyan-500"
+                              />
+                              <span>
+                                Atualizar automaticamente <strong>Título</strong>, <strong>Máquina</strong> e <strong>Justificativa</strong> com os dados da lista
+                              </span>
+                            </label>
 
-                          {items.length > 0 && (
-                            <div className="flex items-center gap-4 text-zinc-300">
-                              <span className="font-medium text-zinc-400">Modo de Inserção:</span>
-                              <label className="flex items-center gap-1.5 cursor-pointer">
-                                <input
-                                  type="radio"
-                                  name="importMode"
-                                  value="append"
-                                  checked={importMode === 'append'}
-                                  onChange={() => setImportMode('append')}
-                                  className="text-cyan-500 focus:ring-cyan-500"
-                                />
-                                <span>Adicionar / Mesclar</span>
-                              </label>
-                              <label className="flex items-center gap-1.5 cursor-pointer">
-                                <input
-                                  type="radio"
-                                  name="importMode"
-                                  value="replace"
-                                  checked={importMode === 'replace'}
-                                  onChange={() => setImportMode('replace')}
-                                  className="text-cyan-500 focus:ring-cyan-500"
-                                />
-                                <span>Substituir existentes ({items.length})</span>
-                              </label>
-                            </div>
+                            {items.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-3 text-zinc-300">
+                                <span className="font-medium text-zinc-400">Modo de Inserção:</span>
+                                <label className="flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="importMode"
+                                    value="append"
+                                    checked={importMode === 'append'}
+                                    onChange={() => setImportMode('append')}
+                                    className="text-cyan-500 focus:ring-cyan-500"
+                                  />
+                                  <span>Juntar / Somar na solicitação</span>
+                                </label>
+                                <label className="flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="importMode"
+                                    value="replace"
+                                    checked={importMode === 'replace'}
+                                    onChange={() => setImportMode('replace')}
+                                    className="text-cyan-500 focus:ring-cyan-500"
+                                  />
+                                  <span>Substituir existentes ({items.length})</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+
+                          {(importMode === 'append' || items.length === 0) && (
+                            <label className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-950/20 px-3 py-2 text-amber-200 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={mergeDuplicatesOnImport}
+                                onChange={(e) => setMergeDuplicatesOnImport(e.target.checked)}
+                                className="h-4 w-4 rounded border-zinc-700 bg-zinc-800 text-amber-500 focus:ring-amber-500"
+                              />
+                              <span>
+                                <strong>Somar quantidades de itens repetidos</strong> (quando o mesmo insumo já existir na solicitação)
+                              </span>
+                            </label>
                           )}
                         </div>
 
@@ -762,10 +1005,14 @@ const RequisitionModalContent: React.FC<RequisitionModalContentProps> = ({
                             type="button"
                             onClick={handleExecuteImportBOM}
                             disabled={selectedBOMCount === 0}
-                            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-cyan-400 px-4 py-2 text-xs font-bold text-zinc-950 shadow-md shadow-cyan-950/50 transition-all hover:brightness-110 disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-cyan-400 px-4 py-2 text-xs font-bold text-zinc-950 shadow-md shadow-cyan-950/50 transition-all hover:brightness-110 disabled:opacity-50 cursor-pointer"
                           >
                             <ArrowDownToLine className="h-4 w-4" />
-                            <span>Importar {selectedBOMCount} Insumos da Lista</span>
+                            <span>
+                              {items.length > 0 && importMode === 'append'
+                                ? `Juntar +${selectedBOMCount} Insumos na Solicitação`
+                                : `Importar ${selectedBOMCount} Insumos da Lista`}
+                            </span>
                           </button>
                         </div>
                       </div>

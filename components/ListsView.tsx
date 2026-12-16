@@ -27,6 +27,8 @@ import {
   Clock,
   AlertCircle,
   ClipboardList,
+  Check,
+  ArrowRight,
 } from 'lucide-react';
 
 interface ListsViewProps {
@@ -39,6 +41,7 @@ interface ListsViewProps {
   onDeleteList: (id: string) => void;
   onOpenWhatsApp: (list: MaterialList) => void;
   onGenerateRequisition?: (list: MaterialList) => void;
+  onGenerateRequisitionFromLists?: (listIds: string[], mergeDuplicates: boolean) => void;
 }
 
 type SortField = 'name' | 'machine' | 'client' | 'date' | 'itemsCount' | 'totalCost' | 'status';
@@ -53,6 +56,7 @@ export const ListsView: React.FC<ListsViewProps> = ({
   onDeleteList,
   onOpenWhatsApp,
   onGenerateRequisition,
+  onGenerateRequisitionFromLists,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMachine, setSelectedMachine] = useState('ALL');
@@ -63,6 +67,8 @@ export const ListsView: React.FC<ListsViewProps> = ({
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
+  const [selectedListIds, setSelectedListIds] = useState<string[]>([]);
+  const [mergeDuplicates, setMergeDuplicates] = useState(true);
 
   const hasActiveFilters = selectedMachine !== 'ALL' || selectedClient !== 'ALL' || selectedStatus !== 'ALL';
 
@@ -169,6 +175,48 @@ export const ListsView: React.FC<ListsViewProps> = ({
       });
   }, [lists, searchTerm, selectedMachine, selectedClient, selectedStatus, sortField, sortOrder]);
 
+  const validSelectedListIds = useMemo(() => {
+    const existingIds = new Set(lists.map((l) => l.id));
+    return selectedListIds.filter((id) => existingIds.has(id));
+  }, [selectedListIds, lists]);
+
+  const selectedListsSummary = useMemo(() => {
+    const selectedSet = new Set(validSelectedListIds);
+    const chosen = lists.filter((l) => selectedSet.has(l.id));
+    const totalItems = chosen.reduce((acc, l) => acc + (l.items?.length || 0), 0);
+    const totalCost = chosen.reduce(
+      (acc, l) => acc + (l.items || []).reduce((s, it) => s + (Number(it.totalCost) || 0), 0),
+      0
+    );
+    return { count: chosen.length, totalItems, totalCost };
+  }, [validSelectedListIds, lists]);
+
+  const toggleSelectList = (listId: string) => {
+    setSelectedListIds((prev) =>
+      prev.includes(listId) ? prev.filter((id) => id !== listId) : [...prev, listId]
+    );
+  };
+
+  const allVisibleSelected =
+    filteredAndSortedLists.length > 0 &&
+    filteredAndSortedLists.every((l) => validSelectedListIds.includes(l.id));
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleIds = filteredAndSortedLists.map((l) => l.id);
+    if (allVisibleSelected) {
+      setSelectedListIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedListIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleMergeSelectedToRequisition = () => {
+    if (!onGenerateRequisitionFromLists || validSelectedListIds.length === 0) return;
+    const ids = [...validSelectedListIds];
+    setSelectedListIds([]);
+    onGenerateRequisitionFromLists(ids, mergeDuplicates);
+  };
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'Concluída':
@@ -219,26 +267,47 @@ export const ListsView: React.FC<ListsViewProps> = ({
     const totalCost = list.items.reduce((acc, i) => acc + (Number(i.totalCost) || 0), 0);
     const totalWeight = list.items.reduce((acc, i) => acc + (Number(i.totalWeight) || 0), 0);
     const isDeleting = deleteConfirmId === list.id;
+    const isSelected = validSelectedListIds.includes(list.id);
 
     return (
       <div
         key={list.id}
-        className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-950 p-4 sm:p-5 shadow-xl transition hover:border-zinc-700/80"
+        className={`flex flex-col justify-between rounded-2xl border p-4 sm:p-5 shadow-xl transition ${
+          isSelected
+            ? 'border-amber-500 bg-amber-950/15 ring-1 ring-amber-500/40'
+            : 'border-zinc-800 bg-zinc-950 hover:border-zinc-700/80'
+        }`}
       >
         <div>
           {/* Top info and status */}
           <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-3">
-            <div>
-              <h3
-                onClick={() => onPreviewList(list)}
-                title="Clique para visualizar a lista"
-                className="cursor-pointer font-bold text-sm sm:text-base text-zinc-100 transition hover:text-cyan-400"
-              >
-                {list.name}
-              </h3>
-              <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
-                <Cog className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
-                <span className="truncate max-w-[200px]">{list.machine}</span>
+            <div className="flex items-start gap-2.5 min-w-0">
+              {onGenerateRequisitionFromLists && (
+                <button
+                  type="button"
+                  onClick={() => toggleSelectList(list.id)}
+                  title={isSelected ? 'Desmarcar lista' : 'Selecionar para juntar em uma solicitação'}
+                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                      : 'border-zinc-600 bg-zinc-900 text-transparent hover:border-amber-400'
+                  }`}
+                >
+                  <Check className="h-3.5 w-3.5 stroke-[3]" />
+                </button>
+              )}
+              <div className="min-w-0">
+                <h3
+                  onClick={() => onPreviewList(list)}
+                  title="Clique para visualizar a lista"
+                  className="cursor-pointer font-bold text-sm sm:text-base text-zinc-100 transition hover:text-cyan-400"
+                >
+                  {list.name}
+                </h3>
+                <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
+                  <Cog className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate max-w-[200px]">{list.machine}</span>
+                </div>
               </div>
             </div>
             <div className="shrink-0">{getStatusBadge(list.status)}</div>
@@ -544,12 +613,70 @@ export const ListsView: React.FC<ListsViewProps> = ({
         </div>
       </div>
 
+      {/* Multi-select Contextual Bar to Combine 2+ Lists into a Requisition */}
+      {onGenerateRequisitionFromLists && selectedListsSummary.count > 0 && (
+        <div className="sticky top-16 z-20 flex flex-col gap-3 rounded-2xl border border-amber-500/50 bg-zinc-950/95 p-3.5 sm:p-4 shadow-xl shadow-amber-950/40 backdrop-blur-md lg:flex-row lg:items-center lg:justify-between animate-in fade-in slide-in-from-top-2 duration-150">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/20 px-3 py-1.5 font-bold text-amber-300">
+              <Layers className="h-4 w-4" />
+              {selectedListsSummary.count}{' '}
+              {selectedListsSummary.count === 1 ? 'lista selecionada' : 'listas selecionadas'}
+            </span>
+            <span className="text-zinc-300">
+              <strong className="text-zinc-100">{selectedListsSummary.totalItems} itens</strong> •{' '}
+              <strong className="font-mono text-emerald-400">
+                {formatCurrency(selectedListsSummary.totalCost, settings.currencySymbol)}
+              </strong>
+            </span>
+            <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mergeDuplicates}
+                onChange={(e) => setMergeDuplicates(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-800 text-amber-500 focus:ring-amber-500"
+              />
+              <span>Somar itens repetidos</span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedListIds([])}
+              className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 transition cursor-pointer"
+            >
+              Limpar seleção
+            </button>
+            <button
+              type="button"
+              onClick={handleMergeSelectedToRequisition}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-4 py-2 text-xs font-bold text-zinc-950 shadow-md shadow-amber-950/50 transition hover:brightness-110 active:scale-95 cursor-pointer"
+            >
+              <ClipboardList className="h-4 w-4" />
+              <span>
+                {selectedListsSummary.count === 1
+                  ? 'Gerar Solicitação (1 Lista)'
+                  : `Juntar ${selectedListsSummary.count} Listas em 1 Solicitação`}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Results Header / Stats */}
-      <div className="flex items-center justify-between px-1 text-xs text-zinc-400">
-        <span>
-          Mostrando <strong className="text-zinc-200">{filteredAndSortedLists.length}</strong> de{' '}
-          {lists.length} listas
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center gap-2">
+          <span>
+            Mostrando <strong className="text-zinc-200">{filteredAndSortedLists.length}</strong> de{' '}
+            {lists.length} listas
+          </span>
+          {onGenerateRequisitionFromLists && lists.length >= 2 && selectedListsSummary.count === 0 && (
+            <span className="text-[11px] text-amber-400/80">
+              • Marque 2 ou mais listas para juntar em uma única solicitação
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           <span>Ordenado por:</span>
           <span className="font-semibold text-cyan-400">
@@ -598,6 +725,22 @@ export const ListsView: React.FC<ListsViewProps> = ({
             <table className="w-full text-left text-xs text-zinc-300 min-w-[820px]">
               <thead className="border-b border-zinc-800 bg-zinc-900/90 text-zinc-400">
                 <tr>
+                  {onGenerateRequisitionFromLists && (
+                    <th className="w-10 px-3 py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={handleToggleSelectAllVisible}
+                        title={allVisibleSelected ? 'Desmarcar todas visíveis' : 'Selecionar todas visíveis para juntar'}
+                        className={`mx-auto flex h-4.5 w-4.5 items-center justify-center rounded border transition-colors cursor-pointer ${
+                          allVisibleSelected
+                            ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                            : 'border-zinc-600 bg-zinc-950 text-transparent hover:border-amber-400'
+                        }`}
+                      >
+                        <Check className="h-3 w-3 stroke-[3]" />
+                      </button>
+                    </th>
+                  )}
                   <th
                     onClick={() => handleSort('name')}
                     className="cursor-pointer px-4 py-3 font-semibold transition hover:text-zinc-100"
@@ -669,12 +812,32 @@ export const ListsView: React.FC<ListsViewProps> = ({
                   const totalCost = list.items.reduce((acc, i) => acc + (Number(i.totalCost) || 0), 0);
                   const totalWeight = list.items.reduce((acc, i) => acc + (Number(i.totalWeight) || 0), 0);
                   const isDeleting = deleteConfirmId === list.id;
+                  const isSelected = validSelectedListIds.includes(list.id);
 
                   return (
                     <tr
                       key={list.id}
-                      className="group transition-colors hover:bg-zinc-900/50"
+                      className={`group transition-colors ${
+                        isSelected ? 'bg-amber-950/20 hover:bg-amber-950/30' : 'hover:bg-zinc-900/50'
+                      }`}
                     >
+                      {onGenerateRequisitionFromLists && (
+                        <td className="px-3 py-3.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectList(list.id)}
+                            title={isSelected ? 'Desmarcar lista' : 'Marcar lista para juntar em uma solicitação'}
+                            className={`mx-auto flex h-4.5 w-4.5 items-center justify-center rounded border transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                                : 'border-zinc-600 bg-zinc-900 text-transparent hover:border-amber-400'
+                            }`}
+                          >
+                            <Check className="h-3 w-3 stroke-[3]" />
+                          </button>
+                        </td>
+                      )}
+
                       {/* Name */}
                       <td className="px-4 py-3.5">
                         <button

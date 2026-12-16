@@ -59,7 +59,7 @@ interface RequisitionsViewProps {
   settings: AppSettings;
   subTab?: 'active' | 'completed' | 'import-bom';
   onSubTabChange?: (subTab: 'active' | 'completed' | 'import-bom') => void;
-  onOpenNewRequisitionModal: (initialListId?: string) => void;
+  onOpenNewRequisitionModal: (initialListIds?: string | string[], mergeDuplicates?: boolean) => void;
   onEditRequisition: (requisition: SupplyRequisition) => void;
   onPreviewRequisition: (requisition: SupplyRequisition) => void;
   onDeleteRequisition: (id: string) => void;
@@ -101,9 +101,11 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [splitModalRequisition, setSplitModalRequisition] = useState<SupplyRequisition | null>(null);
 
-  // BOM Lists search/filter state
+  // BOM Lists search/filter & multi-select state
   const [bomSearchTerm, setBomSearchTerm] = useState('');
   const [bomMachineFilter, setBomMachineFilter] = useState('ALL');
+  const [selectedBOMIds, setSelectedBOMIds] = useState<string[]>([]);
+  const [mergeBOMDuplicates, setMergeBOMDuplicates] = useState(true);
 
   // Feedback states
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -265,6 +267,35 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
       return true;
     });
   }, [lists, bomSearchTerm, bomMachineFilter]);
+
+  const validSelectedBOMIds = useMemo(() => {
+    const existing = new Set(lists.map((l) => l.id));
+    return selectedBOMIds.filter((id) => existing.has(id));
+  }, [selectedBOMIds, lists]);
+
+  const selectedBOMStats = useMemo(() => {
+    const selectedSet = new Set(validSelectedBOMIds);
+    const chosen = lists.filter((l) => selectedSet.has(l.id));
+    const totalItems = chosen.reduce((acc, l) => acc + (l.items?.length || 0), 0);
+    const totalCost = chosen.reduce(
+      (acc, l) => acc + (l.items || []).reduce((s, it) => s + (Number(it.totalCost) || 0), 0),
+      0
+    );
+    return { count: chosen.length, totalItems, totalCost };
+  }, [validSelectedBOMIds, lists]);
+
+  const toggleBOMSelection = (listId: string) => {
+    setSelectedBOMIds((prev) =>
+      prev.includes(listId) ? prev.filter((id) => id !== listId) : [...prev, listId]
+    );
+  };
+
+  const handleMergeSelectedBOMs = () => {
+    if (validSelectedBOMIds.length === 0) return;
+    const ids = [...validSelectedBOMIds];
+    setSelectedBOMIds([]);
+    onOpenNewRequisitionModal(ids, mergeBOMDuplicates);
+  };
 
   const handleCopyProtocol = (protocol: string, id: string) => {
     navigator.clipboard.writeText(protocol);
@@ -1252,7 +1283,7 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    Selecione qualquer lista de materiais abaixo para transformá-la automaticamente em solicitação de insumos com todos os itens, quantidades e custos estimados já carregados.
+                    Transforme uma lista pronta individualmente ou marque 2 ou mais listas abaixo para juntá-las em uma única solicitação de insumos (somando itens iguais automaticamente).
                   </p>
                 </div>
               </div>
@@ -1298,6 +1329,56 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
             )}
           </div>
 
+          {/* Multi-select Merge Action Bar */}
+          {selectedBOMStats.count > 0 && (
+            <div className="sticky top-16 z-20 flex flex-col gap-3 rounded-2xl border border-amber-500/50 bg-zinc-950/95 p-4 shadow-xl shadow-amber-950/40 backdrop-blur-md lg:flex-row lg:items-center lg:justify-between animate-in fade-in slide-in-from-top-2 duration-150">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/20 px-3 py-1.5 font-bold text-amber-300">
+                  <Layers className="h-4 w-4" />
+                  {selectedBOMStats.count} {selectedBOMStats.count === 1 ? 'lista selecionada' : 'listas selecionadas'}
+                </span>
+                <span className="text-zinc-300">
+                  Total combinado: <strong className="text-zinc-100">{selectedBOMStats.totalItems} itens</strong> •{' '}
+                  <strong className="font-mono text-emerald-400">
+                    {formatCurrency(selectedBOMStats.totalCost, settings.currencySymbol)}
+                  </strong>
+                </span>
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={mergeBOMDuplicates}
+                    onChange={(e) => setMergeBOMDuplicates(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-800 text-amber-500 focus:ring-amber-500"
+                  />
+                  <span>Somar itens repetidos</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBOMIds([])}
+                  className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 transition cursor-pointer"
+                >
+                  Limpar seleção
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMergeSelectedBOMs}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-4 py-2 text-xs font-bold text-zinc-950 shadow-md shadow-amber-950/50 transition hover:brightness-110 active:scale-95 cursor-pointer"
+                >
+                  <Layers className="h-4 w-4" />
+                  <span>
+                    {selectedBOMStats.count === 1
+                      ? 'Transformar 1 Lista em Solicitação'
+                      : `Juntar ${selectedBOMStats.count} Listas em 1 Solicitação`}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* BOM Lists Grid */}
           {filteredBOMLists.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
@@ -1320,32 +1401,60 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
               {filteredBOMLists.map((list) => {
                 const totalCost = (list.items || []).reduce((acc, i) => acc + (Number(i.totalCost) || 0), 0);
                 const itemsCount = list.items?.length || 0;
+                const isSelected = validSelectedBOMIds.includes(list.id);
 
                 return (
                   <div
                     key={list.id}
-                    className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/90 p-5 shadow-lg transition-all hover:border-amber-500/50 hover:bg-zinc-900"
+                    className={`flex flex-col justify-between rounded-2xl border p-5 shadow-lg transition-all ${
+                      isSelected
+                        ? 'border-amber-500 bg-amber-950/15 ring-1 ring-amber-500/40'
+                        : 'border-zinc-800 bg-zinc-900/90 hover:border-amber-500/50 hover:bg-zinc-900'
+                    }`}
                   >
                     <div>
                       {/* Top row */}
                       <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-3">
-                        <div>
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
-                              <Package className="h-3 w-3" />
-                              BOM DE MATERIAIS
-                            </span>
-                          </div>
-                          <h3 className="font-bold text-base text-zinc-100 hover:text-amber-300 transition-colors">
-                            {list.name}
-                          </h3>
-                          <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
-                            <Cog className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
-                            <span>Máquina: <strong className="text-zinc-200">{list.machine || 'Geral'}</strong></span>
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleBOMSelection(list.id)}
+                            title={isSelected ? 'Desmarcar lista' : 'Marcar lista para juntar em uma solicitação'}
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                                : 'border-zinc-600 bg-zinc-950 text-transparent hover:border-amber-400'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5 stroke-[3]" />
+                          </button>
+
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 mb-1">
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                                <Package className="h-3 w-3" />
+                                BOM DE MATERIAIS
+                              </span>
+                              {isSelected && (
+                                <span className="rounded-lg border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                  Selecionada para juntar
+                                </span>
+                              )}
+                            </div>
+                            <h3
+                              onClick={() => toggleBOMSelection(list.id)}
+                              className="cursor-pointer font-bold text-base text-zinc-100 hover:text-amber-300 transition-colors"
+                            >
+                              {list.name}
+                            </h3>
+                            <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
+                              <Cog className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                              <span>Máquina: <strong className="text-zinc-200">{list.machine || 'Geral'}</strong></span>
+                            </div>
                           </div>
                         </div>
 
-                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border shrink-0 ${
                           list.status === 'Concluída' || list.status === 'Aprovada'
                             ? 'border-emerald-500/30 bg-emerald-950/40 text-emerald-400'
                             : 'border-cyan-500/30 bg-cyan-950/40 text-cyan-400'
@@ -1401,10 +1510,19 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
                     </div>
 
                     {/* Action footer */}
-                    <div className="mt-4 pt-3 border-t border-zinc-800/80 flex items-center justify-between">
-                      <span className="text-xs text-zinc-500 font-medium">
-                        {itemsCount} {itemsCount === 1 ? 'insumo cadastrado' : 'insumos cadastrados'}
-                      </span>
+                    <div className="mt-4 pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleBOMSelection(list.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          isSelected
+                            ? 'border-amber-500/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                            : 'border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300'
+                        }`}
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>{isSelected ? 'Selecionada p/ juntar' : 'Selecionar p/ juntar'}</span>
+                      </button>
 
                       <button
                         type="button"
@@ -1434,6 +1552,10 @@ export const RequisitionsView: React.FC<RequisitionsViewProps> = ({
         onSelectList={(listId) => {
           setIsImportModalOpen(false);
           onOpenNewRequisitionModal(listId);
+        }}
+        onSelectLists={(listIds, mergeDuplicates) => {
+          setIsImportModalOpen(false);
+          onOpenNewRequisitionModal(listIds, mergeDuplicates);
         }}
       />
 
